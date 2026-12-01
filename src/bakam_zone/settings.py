@@ -65,6 +65,10 @@ INSTALLED_APPS = [
     'notifications_app',
     'panier_app',
     'paiement_app',
+    "cmd_app",
+    
+    #stockage
+    "storages",
 ]
 if DEBUG:
     # Add django_browser_reload only in DEBUG mode
@@ -155,13 +159,53 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
-STATIC_URL = 'static/'
-MEDIA_URL = "media/"
-STATIC_ROOT = os.path.join(BASE_DIR / "staticfiles")
-MEDIA_ROOT = os.path.join(BASE_DIR / "media/")
-STATICFILES_DIRS = [
-    os.path.join(BASE_DIR / "static/"),
-]
+
+
+# AWS Configuration
+AWS_STORAGE_BUCKET_NAME = os.getenv("AWS_STORAGE_BUCKET_NAME")
+AWS_S3_REGION_NAME = os.getenv("AWS_S3_REGION_NAME")
+AWS_S3_CUSTOM_DOMAIN = os.getenv(f"{AWS_STORAGE_BUCKET_NAME}.s3.{AWS_S3_REGION_NAME}.amazonaws.com",
+)
+AWS_ACCESS_KEY_ID=os.getenv("AWS_ACCESS_KEY_ID",)
+AWS_SECRET_ACCESS_KEY=os.getenv("AWS_SECRET_ACCESS_KEY",)
+AWS_S3_FILE_OVERWRITE = False
+
+STORAGES = {
+    "default": {
+        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "OPTIONS": {
+            "location": "media",
+            "file_overwrite": False,
+        },
+    },
+    "staticfiles": {
+        "BACKEND": "storages.backends.s3boto3.S3StaticStorage",
+        "OPTIONS": {
+            "location": "static",
+            "file_overwrite": True,
+        },
+    },
+}
+
+AWS_PRIVATE_STORAGE_BUCKET_NAME = os.getenv("AWS_PRIVATE_STORAGE_BUCKET_NAME")
+    
+
+STORAGES["private"] = {
+    "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+    "OPTIONS": {
+        "bucket_name": AWS_PRIVATE_STORAGE_BUCKET_NAME,
+        "region_name": AWS_S3_REGION_NAME,
+        "file_overwrite": False,
+        "querystring_auth": True,
+        "default_acl": None,
+    },
+}
+
+STATIC_URL = f"https://{AWS_S3_CUSTOM_DOMAIN}/static/"
+MEDIA_URL = f"https://{AWS_S3_CUSTOM_DOMAIN}/media/"
+
+STATICFILES_DIRS =[os.path.join(BASE_DIR / "static/")] 
+
 
 # Tailwind configurations
 TAILWIND_APP_NAME = "theme"
@@ -247,8 +291,9 @@ VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "")
 VAPID_ADMIN_EMAIL = os.getenv("VAPID_ADMIN_EMAIL", "admin@bakamzone.com")
 
 
-#LIGDICASH configurations
 
+
+#LIGDICASH configurations
 LIGDICASH_API_KEY = os.getenv("LIGDICASH_API_KEY", default="")
 LIGDICASH_AUTH_TOKEN = os.getenv("LIGDICASH_AUTH_TOKEN", default="")
 LIGDICASH_PLATFORM = os.getenv("LIGDICASH_PLATFORM", default="test")  # "test" ou "live"

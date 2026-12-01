@@ -5,6 +5,13 @@ from entreprise_app.models import Entreprise
 from blocs_app.models import Blocs
 from zones_app.models import Zone
 
+#ASW S3 storage settings are configured in bakam_zone/settings.py, and the models below use ImageField/FileField to store media files. The actual storage backend (S3) is handled by Django's storage system, which is configured to use S3 for media files. The fields below will store the file paths in the database, and the files themselves will be stored in the S3 bucket as per the settings.  
+from django.core.files.storage import storages
+from django.db import models
+
+
+def get_private_storage():
+    return storages["private"]
 
 class Livreur(models.Model):
     STATUT_VERIFICATION = [
@@ -40,9 +47,24 @@ class Livreur(models.Model):
     nb_livraisons = models.PositiveIntegerField(default=0)
 
     # Vérification identité
-    photo_cni_recto = models.ImageField(upload_to='livreurs/cni/%Y/%m/', null=True, blank=True)
-    photo_cni_verso = models.ImageField(upload_to='livreurs/cni/%Y/%m/', null=True, blank=True)
-    photo_selfie = models.ImageField(upload_to='livreurs/selfies/%Y/%m/', null=True, blank=True)
+    photo_cni_recto = models.ImageField(
+        upload_to='livreurs/cni/%Y/%m/', 
+        null=True, 
+        blank=True,
+        storage=get_private_storage
+        )
+    photo_cni_verso = models.ImageField(
+        upload_to='livreurs/cni/%Y/%m/',
+        null=True, 
+        blank=True,
+        storage=get_private_storage
+        )
+    photo_selfie = models.ImageField(
+        upload_to='livreurs/selfies/%Y/%m/', 
+        null=True, 
+        blank=True,
+        storage=get_private_storage
+        )
     photo_profil = models.ImageField(upload_to='livreurs/profils/%Y/%m/', null=True, blank=True)
     statut_verification = models.CharField(max_length=20, choices=STATUT_VERIFICATION, default='en_attente')
     date_verification = models.DateTimeField(null=True, blank=True)

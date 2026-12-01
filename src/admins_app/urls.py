@@ -1,5 +1,5 @@
 from django.urls import path
-
+from .private_document_views import livreur_document_view
 from admins_app.views import (
     AdminBlocCreateView,
     AdminBlocPostDashboardView,
@@ -56,5 +56,11 @@ urlpatterns = [
         'tableau-de-bord/assistant/messages/',
         AssistantSupportInboxView.as_view(),
         name='tableau-de-bord-assistant-messages',
+    ),
+    
+    path(
+        "livreurs/<int:livreur_id>/documents/<str:doc_type>/",
+        livreur_document_view,
+        name="livreur_document",
     ),
 ]

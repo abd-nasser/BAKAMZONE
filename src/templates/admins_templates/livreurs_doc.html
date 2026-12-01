@@ -1,0 +1,15 @@
+{% if livreur.photo_cni_recto %}
+  <a href="{% url 'livreur_document' livreur.id 'cni_recto' %}" target="_blank" rel="noopener">
+    Voir CNI recto
+  </a>
+{% endif %}
+{% if livreur.photo_cni_verso %}
+  <a href="{% url 'livreur_document' livreur.id 'cni_verso' %}" target="_blank" rel="noopener">
+    Voir CNI verso
+  </a>
+{% endif %}
+{% if livreur.selfie %}
+  <a href="{% url 'livreur_document' livreur.id 'selfie' %}" target="_blank" rel="noopener">
+    Voir selfie
+  </a>
+{% endif %}
