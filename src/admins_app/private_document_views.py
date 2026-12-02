@@ -1,4 +1,4 @@
-import Boto3 
+import boto3
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
@@ -9,7 +9,7 @@ from livreurs_app.models import Livreur
 DOCS_FIELD = {
     "cni_recto": "photo_cni_recto",
     "cni_verso": "photo_cni_verso",
-    "selfie": "selfie",
+    "selfie": "photo_selfie",
 }
 
 def _get_s3_private_client():
@@ -17,7 +17,7 @@ def _get_s3_private_client():
     if getattr(settings, "AWS_ACCESS_KEY_ID", None) and getattr(settings, "AWS_SECRET_ACCESS_KEY", None):
         kwargs["aws_access_key_id"] = settings.AWS_ACCESS_KEY_ID
         kwargs["aws_secret_access_key"]= settings.AWS_SECRET_ACCESS_KEY
-    return Boto3.client("s3", **kwargs)
+    return boto3.client("s3", **kwargs)
 
 
 @login_required
@@ -43,7 +43,7 @@ def livreur_document_view(request, livreur_id, doc_type):
         "get_object",
         Params={
             "Bucket":settings.AWS_PRIVATE_STORAGE_BUCKET_NAME,
-            "key":file_field.name.lstrip("/")
+            "Key":file_field.name.lstrip("/")
         },
         ExpiresIn=60,
     )

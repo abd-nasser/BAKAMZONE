@@ -1,6 +1,7 @@
 arrow==1.4.0
 asgiref==3.12.1
 binaryornot==0.6.0
+boto3==1.44.13
 certifi==2026.7.22
 charset-normalizer==3.5.2
 # WebSocket Django, diffusion des événements entre processus via Redis, et serveur ASGI.
@@ -13,6 +14,7 @@ celery[redis]==5.4.0
 daphne==4.2.3
 Django==6.0.4
 django-browser-reload==1.21.0
+django-storages[s3]==1.14.6
 django-tailwind==4.5.0
 honcho==2.0.0
 idna==3.20
