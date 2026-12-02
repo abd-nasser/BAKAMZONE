@@ -187,7 +187,7 @@ STORAGES = {
     },
 }
 
-AWS_PRIVATE_STORAGE_BUCKET_NAME = os.getenv("AWS_PRIVATE_STORAGE_BUCKET_NAME")
+AWS_PRIVATE_STORAGE_BUCKET_NAME = os.getenv("AWS_PRIVATE_STORAGE_BUCKET_NAME", "bakam-s3-private-1")
     
 
 STORAGES["private"] = {
@@ -203,6 +203,10 @@ STORAGES["private"] = {
 
 STATIC_URL = f"https://{AWS_S3_CUSTOM_DOMAIN}/static/"
 MEDIA_URL = f"https://{AWS_S3_CUSTOM_DOMAIN}/media/"
+
+
+STATIC_ROOT = os.path.join(BASE_DIR, "staticfiles/")
+MEDIA_ROOT = os.path.join(BASE_DIR, "media/")
 
 STATICFILES_DIRS =[os.path.join(BASE_DIR / "static/")] 
 
