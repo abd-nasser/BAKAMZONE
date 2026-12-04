@@ -162,7 +162,7 @@ USE_TZ = True
 
 
 # AWS Configuration
-AWS_STORAGE_BUCKET_NAME = os.getenv("AWS_STORAGE_BUCKET_NAME")
+AWS_STORAGE_BUCKET_NAME = os.getenv("AWS_STORAGE_BUCKET_NAME", "bakam-s3-static-1")
 AWS_S3_REGION_NAME = os.getenv("AWS_S3_REGION_NAME")
 AWS_S3_CUSTOM_DOMAIN = os.getenv(f"{AWS_STORAGE_BUCKET_NAME}.s3.{AWS_S3_REGION_NAME}.amazonaws.com",
 )
@@ -312,10 +312,10 @@ LIGDICASH_CALLBACK_URL_ABONNEMENT = os.getenv("LIGDICASH_CALLBACK_URL_ABONNEMENT
     
 ]'''
 
-CSRF_COOKIE_SECURE = False
-CSRF_COOKIE_HTTPONLY = False
+CSRF_COOKIE_SECURE = True #permet de sécuriser le cookie CSRF en le rendant accessible uniquement via HTTPS
+CSRF_COOKIE_HTTPONLY = True #permet de rendre le cookie CSRF accessible uniquement via HTTP et non via JavaScript
 CSRF_USE_SESSIONS = False
 CSRF_COOKIE_SAMESITE = 'Lax'
 
-SESSION_COOKIE_SECURE = False
+SESSION_COOKIE_SECURE = True #permet de sécuriser le cookie de session en le rendant accessible uniquement via HTTPS
 SESSION_COOKIE_SAMESITE = 'Lax'

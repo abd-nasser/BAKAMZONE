@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Assistance du bloc {{ conversation.bloc.nom }} | BAKAMZONE{% endblock %}
 
@@ -11,8 +12,20 @@
         >
             ← Retour
         </a>
-        <p class="text-sm font-semibold text-white/75">Support du bloc</p>
-        <h1 class="mt-1 text-2xl font-black">{{ conversation.bloc.nom }}</h1>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <p class="text-sm font-semibold text-white/75">Support du bloc</p>
+                <h1 class="mt-1 text-2xl font-black">{{ conversation.bloc.nom }}</h1>
+            </div>
+            <span
+                id="support-chat-ws-status"
+                role="status"
+                aria-live="polite"
+                class="badge border-white/25 bg-white/15 px-3 py-3 text-xs font-semibold text-white"
+            >
+                Connexion temps réel…
+            </span>
+        </div>
         <p class="mt-1 text-sm text-white/80">
             {% if is_client %}Échangez avec l’assistant opérationnel de votre bloc.{% else %}Conversation avec {{ conversation.client.user.get_full_name }}.{% endif %}
         </p>
@@ -21,6 +34,7 @@
     <section class="space-y-4 rounded-3xl border border-base-300 bg-base-100 p-4 shadow-sm sm:p-6" aria-label="Conversation">
         {% include "partials/clients/support_chat_messages.html" %}
         <form
+            id="support-chat-form"
             method="post"
             action="{% url 'clients_app:chat-assistant' conversation.pk %}"
             hx-post="{% url 'clients_app:chat-assistant' conversation.pk %}"
@@ -41,4 +55,9 @@
         </form>
     </section>
 </main>
+{% endblock %}
+
+{% block extra_scripts %}
+{{ support_chat_config|json_script:"support-chat-config" }}
+<script src="{% static 'js/support-chat.js' %}" defer></script>
 {% endblock %}

@@ -2,17 +2,30 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import TestCase
+from asgiref.sync import async_to_sync
+from channels.db import database_sync_to_async
+from channels.layers import get_channel_layer
+from channels.routing import URLRouter
+from channels.testing import WebsocketCommunicator
+from django.contrib.auth.models import AnonymousUser
+from django.db import transaction
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from admins_app.models import AdminBloc
 from articles_app.models import Article, StockBloc
 from avis_app.models import AvisLivreur
+from bakam_zone.routing import websocket_urlpatterns
 from blocs_app.models import Blocs
 from auth_app.models import User
 from clients_app.forms import InscriptionClientForm
 from clients_app.models import Client, SupportConversation, SupportMessage
+from clients_app.support_realtime import (
+    assistant_inbox_group_name,
+    schedule_support_message_broadcast,
+    support_conversation_group_name,
+)
 from clients_app.views import (
     ClientBlocDetailView,
     ClientDeliveryTrackingView,
@@ -801,3 +814,424 @@ class ClientBlocDetailAndSupportChatTests(TestCase):
                 bloc=self.bloc,
             ).exists()
         )
+
+
+@override_settings(
+    CHANNEL_LAYERS={
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
+        },
+    },
+)
+class SupportWebSocketRealtimeTests(TransactionTestCase):
+    """Vérifie le temps réel WebSocket, les permissions et la résilience du support."""
+
+    def setUp(self):
+        self.bloc = Blocs.objects.create(
+            nom="Bloc Tampouy Support",
+            ville="ouagadougou",
+            quartier="tampouy",
+        )
+        self.autre_bloc = Blocs.objects.create(
+            nom="Bloc Pissy Support",
+            ville="ouagadougou",
+            quartier="pissy",
+        )
+
+        self.client_user = User.objects.create_user(
+            telephone="70100001",
+            password="test-password",
+            first_name="Awa",
+            last_name="Client",
+            role="client",
+        )
+        self.client_profile = Client.objects.create(user=self.client_user)
+
+        self.other_client_user = User.objects.create_user(
+            telephone="70100002",
+            password="test-password",
+            first_name="Moussa",
+            last_name="Autre",
+            role="client",
+        )
+        Client.objects.create(user=self.other_client_user)
+
+        self.assistant_user = User.objects.create_user(
+            telephone="70100003",
+            password="test-password",
+            first_name="Salif",
+            last_name="Assistant",
+            role="bloc_admin",
+        )
+        self.assistant_profile = AdminBloc.objects.create(
+            user=self.assistant_user,
+            bloc=self.bloc,
+            poste="assistant",
+            actif=True,
+        )
+
+        self.other_assistant_user = User.objects.create_user(
+            telephone="70100004",
+            password="test-password",
+            first_name="Binta",
+            last_name="AutreBloc",
+            role="bloc_admin",
+        )
+        AdminBloc.objects.create(
+            user=self.other_assistant_user,
+            bloc=self.autre_bloc,
+            poste="assistant",
+            actif=True,
+        )
+
+        self.supervisor_user = User.objects.create_user(
+            telephone="70100005",
+            password="test-password",
+            first_name="Issa",
+            last_name="Superviseur",
+            role="bloc_admin",
+        )
+        AdminBloc.objects.create(
+            user=self.supervisor_user,
+            bloc=self.bloc,
+            poste="superviseur_flotte",
+            actif=True,
+        )
+
+        self.application = URLRouter(websocket_urlpatterns)
+
+    def _can_connect(self, user, path):
+        communicator = WebsocketCommunicator(self.application, path)
+        communicator.scope["user"] = user
+
+        async def attempt():
+            connected, _ = await communicator.connect()
+            if connected:
+                await communicator.disconnect()
+            return connected
+
+        return async_to_sync(attempt)()
+
+    @patch("notifications_app.tasks.notifier_nouveau_message_support_task.delay")
+    def test_authorized_users_receive_live_message_and_inbox_update(self, mock_push_delay):
+        conversation = SupportConversation.objects.create(
+            client=self.client_profile,
+            bloc=self.bloc,
+        )
+        chat_ws_path = f"/ws/support/conversations/{conversation.pk}/"
+        inbox_ws_path = f"/ws/support/blocs/{self.bloc.pk}/inbox/"
+
+        client_ws = WebsocketCommunicator(self.application, chat_ws_path)
+        client_ws.scope["user"] = self.client_user
+        assistant_ws = WebsocketCommunicator(self.application, chat_ws_path)
+        assistant_ws.scope["user"] = self.assistant_user
+        inbox_ws = WebsocketCommunicator(self.application, inbox_ws_path)
+        inbox_ws.scope["user"] = self.assistant_user
+
+        async def run_flow():
+            c_ok, _ = await client_ws.connect()
+            a_ok, _ = await assistant_ws.connect()
+            i_ok, _ = await inbox_ws.connect()
+            self.assertTrue(c_ok)
+            self.assertTrue(a_ok)
+            self.assertTrue(i_ok)
+
+            def post_message():
+                self.client.force_login(self.client_user)
+                return self.client.post(
+                    reverse("clients_app:chat-assistant", args=[conversation.pk]),
+                    {"content": "Bonjour en temps réel !"},
+                )
+
+            response = await database_sync_to_async(post_message)()
+            self.assertEqual(response.status_code, 302)
+
+            client_event = await client_ws.receive_json_from(timeout=2)
+            assistant_event = await assistant_ws.receive_json_from(timeout=2)
+            inbox_event = await inbox_ws.receive_json_from(timeout=2)
+
+            await client_ws.disconnect()
+            await assistant_ws.disconnect()
+            await inbox_ws.disconnect()
+            return client_event, assistant_event, inbox_event
+
+        client_event, assistant_event, inbox_event = async_to_sync(run_flow)()
+
+        saved_message = SupportMessage.objects.get(conversation=conversation)
+        self.assertEqual(client_event["type"], "support_message")
+        self.assertEqual(client_event["id"], saved_message.pk)
+        self.assertEqual(client_event["conversation_id"], conversation.pk)
+        self.assertEqual(client_event["sender_id"], self.client_user.pk)
+        self.assertEqual(client_event["content"], "Bonjour en temps réel !")
+        self.assertEqual(assistant_event, client_event)
+
+        self.assertEqual(inbox_event["type"], "inbox_update")
+        self.assertEqual(inbox_event["conversation_id"], conversation.pk)
+        self.assertEqual(inbox_event["last_message_preview"], "Bonjour en temps réel !")
+        self.assertEqual(
+            inbox_event["chat_url"],
+            reverse("clients_app:chat-assistant", args=[conversation.pk]),
+        )
+        mock_push_delay.assert_called_once_with(saved_message.pk)
+
+    def test_unauthorized_users_cannot_connect_to_conversation_or_inbox(self):
+        conversation = SupportConversation.objects.create(
+            client=self.client_profile,
+            bloc=self.bloc,
+        )
+        chat_ws_path = f"/ws/support/conversations/{conversation.pk}/"
+        inbox_ws_path = f"/ws/support/blocs/{self.bloc.pk}/inbox/"
+
+        self.assertTrue(self._can_connect(self.client_user, chat_ws_path))
+        self.assertTrue(self._can_connect(self.assistant_user, chat_ws_path))
+        self.assertTrue(self._can_connect(self.assistant_user, inbox_ws_path))
+
+        # Anonyme et rôles/blocs non autorisés refusés
+        self.assertFalse(self._can_connect(AnonymousUser(), chat_ws_path))
+        self.assertFalse(self._can_connect(AnonymousUser(), inbox_ws_path))
+        self.assertFalse(self._can_connect(self.other_client_user, chat_ws_path))
+        self.assertFalse(self._can_connect(self.other_client_user, inbox_ws_path))
+        self.assertFalse(self._can_connect(self.client_user, inbox_ws_path))
+        self.assertFalse(self._can_connect(self.other_assistant_user, chat_ws_path))
+        self.assertFalse(self._can_connect(self.other_assistant_user, inbox_ws_path))
+        self.assertFalse(self._can_connect(self.supervisor_user, chat_ws_path))
+        self.assertFalse(self._can_connect(self.supervisor_user, inbox_ws_path))
+
+        # Assistant désactivé refusé
+        self.assistant_profile.actif = False
+        self.assistant_profile.save(update_fields=["actif"])
+        self.assertFalse(self._can_connect(self.assistant_user, chat_ws_path))
+        self.assertFalse(self._can_connect(self.assistant_user, inbox_ws_path))
+
+        # Bloc inactif refusé même pour le client propriétaire
+        self.assistant_profile.actif = True
+        self.assistant_profile.save(update_fields=["actif"])
+        self.bloc.actif = False
+        self.bloc.save(update_fields=["actif"])
+        self.assertFalse(self._can_connect(self.client_user, chat_ws_path))
+
+    def test_revoked_assistant_is_closed_before_receiving_broadcast(self):
+        conversation = SupportConversation.objects.create(
+            client=self.client_profile,
+            bloc=self.bloc,
+        )
+        chat_ws = WebsocketCommunicator(
+            self.application,
+            f"/ws/support/conversations/{conversation.pk}/",
+        )
+        chat_ws.scope["user"] = self.assistant_user
+        inbox_ws = WebsocketCommunicator(
+            self.application,
+            f"/ws/support/blocs/{self.bloc.pk}/inbox/",
+        )
+        inbox_ws.scope["user"] = self.assistant_user
+
+        async def connect_revoke_and_publish():
+            c_ok, _ = await chat_ws.connect()
+            i_ok, _ = await inbox_ws.connect()
+            self.assertTrue(c_ok)
+            self.assertTrue(i_ok)
+
+            await database_sync_to_async(
+                AdminBloc.objects.filter(pk=self.assistant_profile.pk).update
+            )(actif=False)
+
+            layer = get_channel_layer()
+            await layer.group_send(
+                support_conversation_group_name(conversation.pk),
+                {"type": "support.message", "data": {"type": "support_message", "content": "secret"}},
+            )
+            await layer.group_send(
+                assistant_inbox_group_name(self.bloc.pk),
+                {"type": "support.inbox_update", "data": {"type": "inbox_update", "conversation_id": conversation.pk}},
+            )
+            chat_out = await chat_ws.receive_output(timeout=2)
+            inbox_out = await inbox_ws.receive_output(timeout=2)
+            return chat_out, inbox_out
+
+        chat_out, inbox_out = async_to_sync(connect_revoke_and_publish)()
+        self.assertEqual(chat_out["type"], "websocket.close")
+        self.assertEqual(chat_out["code"], 4403)
+        self.assertEqual(inbox_out["type"], "websocket.close")
+        self.assertEqual(inbox_out["code"], 4403)
+
+    def test_invalid_or_overlong_message_is_not_saved_or_broadcast(self):
+        conversation = SupportConversation.objects.create(
+            client=self.client_profile,
+            bloc=self.bloc,
+        )
+        assistant_ws = WebsocketCommunicator(
+            self.application,
+            f"/ws/support/conversations/{conversation.pk}/",
+        )
+        assistant_ws.scope["user"] = self.assistant_user
+
+        async def send_invalid():
+            ok, _ = await assistant_ws.connect()
+            self.assertTrue(ok)
+
+            def post_invalid():
+                self.client.force_login(self.client_user)
+                empty_resp = self.client.post(
+                    reverse("clients_app:chat-assistant", args=[conversation.pk]),
+                    {"content": "   "},
+                )
+                long_resp = self.client.post(
+                    reverse("clients_app:chat-assistant", args=[conversation.pk]),
+                    {"content": "a" * 2001},
+                )
+                return empty_resp.status_code, long_resp.status_code
+
+            empty_status, long_status = await database_sync_to_async(post_invalid)()
+            self.assertEqual(empty_status, 400)
+            self.assertEqual(long_status, 400)
+            self.assertTrue(await assistant_ws.receive_nothing(timeout=0.3))
+            await assistant_ws.disconnect()
+
+        async_to_sync(send_invalid)()
+        self.assertEqual(SupportMessage.objects.filter(conversation=conversation).count(), 0)
+
+    def test_broadcast_runs_only_after_transaction_commit(self):
+        conversation = SupportConversation.objects.create(
+            client=self.client_profile,
+            bloc=self.bloc,
+        )
+        with patch("clients_app.support_realtime.broadcast_support_message") as mock_broadcast:
+            try:
+                with transaction.atomic():
+                    msg = SupportMessage.objects.create(
+                        conversation=conversation,
+                        sender=self.client_user,
+                        content="Annulé avant commit",
+                    )
+                    schedule_support_message_broadcast(msg)
+                    raise RuntimeError("Force rollback")
+            except RuntimeError:
+                pass
+            mock_broadcast.assert_not_called()
+
+            with transaction.atomic():
+                msg_ok = SupportMessage.objects.create(
+                    conversation=conversation,
+                    sender=self.client_user,
+                    content="Validé après commit",
+                )
+                schedule_support_message_broadcast(msg_ok)
+            mock_broadcast.assert_called_once_with(msg_ok)
+
+    def test_start_conversation_notifies_assistant_inbox_only_on_creation(self):
+        inbox_ws = WebsocketCommunicator(
+            self.application,
+            f"/ws/support/blocs/{self.bloc.pk}/inbox/",
+        )
+        inbox_ws.scope["user"] = self.assistant_user
+
+        async def run_start():
+            ok, _ = await inbox_ws.connect()
+            self.assertTrue(ok)
+
+            def start_twice():
+                self.client.force_login(self.client_user)
+                url = reverse("clients_app:demarrer-chat-assistant", args=[self.bloc.pk])
+                first = self.client.post(url)
+                second = self.client.post(url)
+                return first.status_code, second.status_code
+
+            s1, s2 = await database_sync_to_async(start_twice)()
+            self.assertEqual(s1, 302)
+            self.assertEqual(s2, 302)
+
+            event = await inbox_ws.receive_json_from(timeout=2)
+            self.assertTrue(await inbox_ws.receive_nothing(timeout=0.3))
+            await inbox_ws.disconnect()
+            return event
+
+        event = async_to_sync(run_start)()
+        conv = SupportConversation.objects.get(client=self.client_profile, bloc=self.bloc)
+        self.assertEqual(event["type"], "inbox_update")
+        self.assertEqual(event["conversation_id"], conv.pk)
+        self.assertEqual(event["last_message_preview"], "")
+
+    def test_websocket_ping_and_mutation_rejection(self):
+        conversation = SupportConversation.objects.create(
+            client=self.client_profile,
+            bloc=self.bloc,
+        )
+        chat_ws = WebsocketCommunicator(
+            self.application,
+            f"/ws/support/conversations/{conversation.pk}/",
+        )
+        chat_ws.scope["user"] = self.client_user
+
+        async def run_socket():
+            ok, _ = await chat_ws.connect()
+            self.assertTrue(ok)
+            await chat_ws.send_json_to({"type": "ping"})
+            pong = await chat_ws.receive_json_from(timeout=1)
+            self.assertEqual(pong, {"type": "pong"})
+
+            await chat_ws.send_json_to({"type": "message", "content": "injection"})
+            close_out = await chat_ws.receive_output(timeout=1)
+            self.assertEqual(close_out["type"], "websocket.close")
+            self.assertEqual(close_out["code"], 4403)
+
+        async_to_sync(run_socket)()
+        self.assertEqual(SupportMessage.objects.count(), 0)
+
+    def test_templates_expose_websocket_config_and_omit_periodic_polling(self):
+        conversation = SupportConversation.objects.create(
+            client=self.client_profile,
+            bloc=self.bloc,
+        )
+        message = SupportMessage.objects.create(
+            conversation=conversation,
+            sender=self.client_user,
+            content="Message initial",
+        )
+
+        self.client.force_login(self.client_user)
+        chat_resp = self.client.get(
+            reverse("clients_app:chat-assistant", args=[conversation.pk])
+        )
+        self.assertEqual(chat_resp.status_code, 200)
+        self.assertContains(chat_resp, 'id="support-chat-config"')
+        self.assertContains(chat_resp, 'support-chat.js')
+        self.assertContains(chat_resp, f'data-message-id="{message.pk}"')
+        self.assertNotContains(chat_resp, 'hx-trigger="every 5s"')
+
+        self.client.force_login(self.assistant_user)
+        inbox_resp = self.client.get(
+            reverse("admins_app:tableau-de-bord-assistant-messages")
+        )
+        self.assertEqual(inbox_resp.status_code, 200)
+        self.assertContains(inbox_resp, 'id="support-inbox-config"')
+        self.assertContains(inbox_resp, 'support-chat.js')
+        self.assertContains(inbox_resp, f'data-conversation-id="{conversation.pk}"')
+        self.assertNotContains(inbox_resp, 'hx-trigger="every 15s"')
+
+    @patch("notifications_app.tasks.notifier_nouveau_message_support_task.delay")
+    @patch(
+        "clients_app.support_realtime.get_channel_layer",
+        side_effect=RuntimeError("Redis indisponible"),
+    )
+    def test_channel_layer_failure_does_not_fail_http_message_post(
+        self,
+        _mock_layer,
+        mock_push_delay,
+    ):
+        conversation = SupportConversation.objects.create(
+            client=self.client_profile,
+            bloc=self.bloc,
+        )
+        self.client.force_login(self.client_user)
+        chat_url = reverse("clients_app:chat-assistant", args=[conversation.pk])
+        response = self.client.post(chat_url, {"content": "Sauvegardé sans Redis"})
+
+        self.assertRedirects(response, chat_url)
+        self.assertTrue(
+            SupportMessage.objects.filter(
+                conversation=conversation,
+                content="Sauvegardé sans Redis",
+            ).exists()
+        )
+        mock_push_delay.assert_called_once()

@@ -1,7 +1,11 @@
 # URLPattern décrit le type des routes ; path associe le chemin au consumer Channels.
 from django.urls import URLPattern, path
 
-# Consumer qui vérifie les droits et gère le WebSocket d'une demande.
+# Consumers qui vérifient les droits et gèrent les WebSockets temps réel.
+from clients_app.consumers import (
+    AssistantSupportInboxConsumer,
+    SupportConversationConsumer,
+)
 from demande_livraison_app.consumers import SuiviLivraisonConsumer
 
 
@@ -12,5 +16,15 @@ websocket_urlpatterns: list[URLPattern] = [
         "ws/livraisons/<int:demande_id>/suivi/",
         SuiviLivraisonConsumer.as_asgi(),
         name="suivi_livraison",
+    ),
+    path(
+        "ws/support/conversations/<int:conversation_id>/",
+        SupportConversationConsumer.as_asgi(),
+        name="support_conversation",
+    ),
+    path(
+        "ws/support/blocs/<int:bloc_id>/inbox/",
+        AssistantSupportInboxConsumer.as_asgi(),
+        name="support_assistant_inbox",
     ),
 ]

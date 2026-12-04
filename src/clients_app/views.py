@@ -4,9 +4,10 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Case, DecimalField, Exists, F, OuterRef, Q, Sum, When
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from django.utils import timezone
 from django.views import View
 from django.views.generic import CreateView, DetailView, TemplateView
@@ -17,6 +18,10 @@ from articles_app.models import Article, StockBloc
 from blocs_app.models import Blocs
 from clients_app.forms import InscriptionClientForm, SupportMessageForm
 from clients_app.models import Client, SupportConversation, SupportMessage
+from clients_app.support_realtime import (
+    schedule_support_inbox_broadcast,
+    schedule_support_message_broadcast,
+)
 from demande_livraison_app.forms import DemandeLivraisonForm
 from demande_livraison_app.models import DemandeLivraison
 from demande_livraison_app.pricing import obtenir_tarifs_livraison
@@ -408,10 +413,13 @@ class StartBlocSupportChatView(ClientRequiredMixin, View):
             return redirect("clients_app:detail-bloc", pk=bloc.pk)
 
         client = Client.objects.get(user=request.user)
-        conversation, _ = SupportConversation.objects.get_or_create(
-            client=client,
-            bloc=bloc,
-        )
+        with transaction.atomic():
+            conversation, created = SupportConversation.objects.get_or_create(
+                client=client,
+                bloc=bloc,
+            )
+            if created:
+                schedule_support_inbox_broadcast(conversation)
         return redirect(
             "clients_app:chat-assistant",
             pk=conversation.pk,
@@ -469,6 +477,12 @@ class SupportChatView(LoginRequiredMixin, DetailView):
         context = super().get_context_data(**kwargs)
         context["form"] = kwargs.get("form", SupportMessageForm())
         context["is_client"] = self.client_profile is not None
+        context["support_chat_config"] = {
+            "ws_path": f"/ws/support/conversations/{self.object.pk}/",
+            "current_user_id": self.request.user.pk,
+            "conversation_id": self.object.pk,
+            "refresh_url": reverse("clients_app:chat-assistant", args=[self.object.pk]),
+        }
         context["messages"] = SupportMessage.objects.filter(
             conversation=self.object,
         ).select_related(
@@ -482,11 +496,13 @@ class SupportChatView(LoginRequiredMixin, DetailView):
         self.object = self.get_object()
         form = SupportMessageForm(request.POST)
         if form.is_valid():
-            message = form.save(commit=False)
-            message.conversation = self.object
-            message.sender = request.user
-            message.save()
-            self.object.save(update_fields=["updated_at"])
+            with transaction.atomic():
+                message = form.save(commit=False)
+                message.conversation = self.object
+                message.sender = request.user
+                message.save()
+                self.object.save(update_fields=["updated_at"])
+                schedule_support_message_broadcast(message)
 
             from notifications_app.tasks import notifier_nouveau_message_support_task
             try:

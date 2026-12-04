@@ -88,5 +88,15 @@
   - 44 tests ciblés (`paiement_app`, `DestinataireGeoViewTestCase`, `LivreurTakeoffPaymentGuardTests`, `notifications_app`, `AssistantOperationnelDashboardTests`) avec SDK/Celery mockés, `manage.py check` et `makemigrations --check --dry-run` validés.
   - Reste à valider en conditions réelles avec clés sandbox/live LigdiCash, Redis/Celery actif et URL callback HTTPS publique.
 
-
-
+## 11. Refonte WebSocket de la Messagerie Support (`feature/refacto_messagerie_systeme_on_websocket`) — 3 décembre 2026 à 15:06 UTC
+- [x] **Couche Temps Réel & Consumers ASGI (`clients_app/support_realtime.py`, `clients_app/consumers.py`, `bakam_zone/routing.py`)** *(3 décembre 2026)*:
+  - Routes `/ws/support/conversations/<int:conversation_id>/` et `/ws/support/blocs/<int:bloc_id>/inbox/` avec groupes privés `support_conversation_<id>` et `support_inbox_bloc_<bloc_id>`.
+  - Contrôle d'accès strict (`4401`/`4403`) à la connexion et revalidation avant chaque livraison d'événement ; rejet des mutations entrantes via WebSocket (`ping`/`pong` uniquement).
+- [x] **Diffusion Post-Commit & Vues HTTP (`clients_app/views.py`, `admins_app/views.py`)** *(3 décembre 2026)*:
+  - Conservation du `POST` HTTP/HTMX (validation `SupportMessageForm`, CSRF, Web Push Celery) avec diffusion programmée via `transaction.on_commit()` et protection `_group_send_safe()` en cas de coupure Redis.
+- [x] **Suppression du Polling HTMX, Client JS & Templates (`static/js/support-chat.js`)** *(3 décembre 2026)*:
+  - Retrait de `hx-trigger="every 5s"` / `every 15s` ; rendu DOM sécurisé (`textContent`), déduplication par `data-message-id`, tri en direct de la boîte assistant, reconnexion exponentielle (2 s → 30 s) et repli HTMX uniquement hors ligne.
+- [x] **Documentation & Tests Locaux (36 tests ciblés OK)** *(3 décembre 2026)* & [ ] **Validation Infrastructure Réelle**:
+  - Rédaction de [`refacto_messagerie_systeme.md`](./src/features/refacto_messagerie_systeme.md) et mise à jour de [`messageri_assistan_et_client.md`](./src/features/messageri_assistan_et_client.md) et [`parcour.md`](./parcour.md).
+  - 36 tests ciblés (`ClientBlocDetailAndSupportChatTests`, `SupportWebSocketRealtimeTests`, `AssistantOperationnelDashboardTests`, `HomeBlockLinksTests`, `bakam_zone.tests`), `manage.py check`, `makemigrations --check --dry-run`, `node --check` et `git diff --check` réussis.
+  - Reste à valider sur navigateur réel avec Daphne + Redis/Memurai actif et proxy HTTPS/WSS.

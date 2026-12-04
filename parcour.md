@@ -449,5 +449,15 @@ La roadmap de la section 4 correspond à l'état antérieur à l'historique ci-d
   - **Garde-fou décollage livreur** : `ChangerStatutCourseView` (`src/livreurs_app/views.py`) et `livreur_dashboard.html` bloquent le passage à `en_cours` (et le saut vers `livree`) tant que `demande.paiement_requis and not demande.est_payee`.
   - **Validation locale** : 44 tests ciblés (`paiement_app.tests`, `DestinataireGeoViewTestCase`, `LivreurTakeoffPaymentGuardTests`, `notifications_app.tests`, `AssistantOperationnelDashboardTests`, avec SDK `ligdicash` et Celery mockés) réussis, `manage.py check` et `makemigrations --check --dry-run --noinput` sans erreur. Les essais réels en sandbox LigdiCash avec Redis/Celery et URL publique HTTPS restent à effectuer.
 
+## 32. Refonte WebSocket de la messagerie support client-assistant — 3 décembre 2026
 
-
+- **Consumers & Temps réel (`src/clients_app/consumers.py`, `src/clients_app/support_realtime.py`, `src/bakam_zone/routing.py`)** :
+  - Ajout de `SupportConversationConsumer` sur `/ws/support/conversations/<int:conversation_id>/` (groupe `support_conversation_<id>`) et de `AssistantSupportInboxConsumer` sur `/ws/support/blocs/<int:bloc_id>/inbox/` (groupe `support_inbox_bloc_<bloc_id>`).
+  - Vérification stricte de l'authentification (`4401`), du rôle et du rattachement actif (`4403`) à la connexion et avant chaque livraison d'événement ; rejet des mutations entrantes via WebSocket (`4403`, seul `{"type": "ping"}` est accepté).
+- **Vues & Diffusion post-commit (`src/clients_app/views.py`, `src/admins_app/views.py`)** :
+  - Conservation des vues HTTP/HTMX (`SupportChatView`, `StartBlocSupportChatView`, `AssistantSupportInboxView`) pour la validation `SupportMessageForm`, la protection CSRF et les notifications Web Push.
+  - Diffusion sur les groupes Channels programmée via `transaction.on_commit()` et protégée contre les pannes Redis sans bloquer l'enregistrement HTTP.
+- **Templates & Client JS (`src/static/js/support-chat.js`, templates chat et inbox)** :
+  - Suppression du polling HTMX périodique (`every 5s` / `every 15s`) dans `support_chat_messages.html` et `assistant_support_conversations.html`.
+  - Ajout de `support-chat.js` : configuration via `json_script`, rendu DOM sécurisé via `textContent`, déduplication par `data-message-id`, mise à jour/tri en direct de l'inbox par `data-conversation-id`, badge d'état WebSocket, reconnexion exponentielle et repli HTMX activé uniquement lorsque la connexion WebSocket est coupée.
+- **Validation locale** : `manage.py check`, `makemigrations --check --dry-run --noinput`, `node --check src/static/js/support-chat.js`, `git diff --check`, 9 tests `bakam_zone.tests` et 27 tests ciblés (`ClientBlocDetailAndSupportChatTests`, `SupportWebSocketRealtimeTests`, `AssistantOperationnelDashboardTests`, `HomeBlockLinksTests`, avec `InMemoryChannelLayer` et push Celery mocké) réussis. Les essais manuels navigateur derrière Redis + Daphne et HTTPS/WSS restent à effectuer.

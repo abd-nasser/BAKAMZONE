@@ -8,6 +8,7 @@ from django.db import transaction
 from django.db.models import Count, Prefetch, Q
 from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.generic import CreateView, DetailView, ListView, TemplateView
 
 from admins_app.forms import AdminBlocForms
@@ -527,6 +528,11 @@ class AssistantSupportInboxView(AdminBlocPostDashboardView):
         context = super().get_context_data(**kwargs)
         context.update({
             "title": "Messages des clients",
+            "support_inbox_config": {
+                "ws_path": f"/ws/support/blocs/{self.admin_bloc.bloc_id}/inbox/",
+                "bloc_id": self.admin_bloc.bloc_id,
+                "refresh_url": reverse("admins_app:tableau-de-bord-assistant-messages"),
+            },
             "conversations": SupportConversation.objects.filter(
                 bloc=self.admin_bloc.bloc,
                 bloc__actif=True,

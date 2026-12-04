@@ -225,5 +225,33 @@ L'intervention a porté sur deux volets principaux demandés par l'utilisateur :
    - Exécution ciblée (`paiement_app.tests`, `DestinataireGeoViewTestCase`, `LivreurTakeoffPaymentGuardTests`, `notifications_app.tests`, `AssistantOperationnelDashboardTests`, avec SDK `ligdicash` et dispatch Celery mockés) : **44 tests réussis — OK (100 %)**.
    - Contrôles Django : `manage.py check` (0 erreur) et `manage.py makemigrations --check --dry-run --noinput` (`No changes detected`).
 
+---
 
+## 9. Intervention du 3 décembre 2026 à 15:06:47 UTC — Refonte WebSocket de la Messagerie Support (`feature/refacto_messagerie_systeme_on_websocket`)
 
+**Branche Git :** `feature/refacto_messagerie_systeme_on_websocket`
+
+**Objectifs de la session :**
+1. Lecture intégrale des 23 fichiers `.md` du projet (hors `reset_data.md` et licences des environnements virtuels).
+2. Remplacement du polling HTMX périodique (`every 5s` / `every 15s`) de la messagerie support client–assistant par un système temps réel basé sur **Django Channels + Redis**, tout en conservant le `POST` HTTP/HTMX pour la validation, le CSRF et les notifications Web Push.
+3. Rédaction d'une documentation complète multi-publics ([`src/features/refacto_messagerie_systeme.md`](./src/features/refacto_messagerie_systeme.md)), mise à jour de [`parcour.md`](./parcour.md), [`messageri_assistan_et_client.md`](./src/features/messageri_assistan_et_client.md) et [`bakamzone_todo_list.md`](./bakamzone_todo_list.md).
+
+### Réalisations techniques détaillées :
+
+1. **Couche Temps Réel & Autorisations ([`src/clients_app/support_realtime.py`](./src/clients_app/support_realtime.py))** :
+   - Centralisation des groupes Channels (`support_conversation_<id>`, `support_inbox_bloc_<bloc_id>`), des contrôles d'accès (`is_user_authorized_for_conversation`, `is_user_authorized_for_assistant_inbox`) et des sérialiseurs minimaux (`serialize_support_message`, `serialize_inbox_conversation`).
+   - Diffusion programmée via `transaction.on_commit()` (`schedule_support_message_broadcast`, `schedule_support_inbox_broadcast`) avec garde-fou `_group_send_safe()` pour éviter qu'une indisponibilité Redis ne fasse échouer la requête HTTP.
+
+2. **Consumers ASGI & Routage ([`src/clients_app/consumers.py`](./src/clients_app/consumers.py), [`src/bakam_zone/routing.py`](./src/bakam_zone/routing.py))** :
+   - `SupportConversationConsumer` sur `/ws/support/conversations/<int:conversation_id>/` et `AssistantSupportInboxConsumer` sur `/ws/support/blocs/<int:bloc_id>/inbox/`.
+   - Refus `4401` (non authentifié / inactif) et `4403` (rôle, bloc ou statut inactif), avec revalidation des droits à chaque livraison d'événement et rejet des mutations entrantes via WebSocket (seul `ping` $\rightarrow$ `pong` est accepté).
+
+3. **Vues HTTP, Templates & Client JS** :
+   - [`src/clients_app/views.py`](./src/clients_app/views.py) & [`src/admins_app/views.py`](./src/admins_app/views.py) : injection de `support_chat_config` / `support_inbox_config` (`json_script`) et déclenchement post-commit à la création de conversation (`StartBlocSupportChatView`) et à l'envoi de message (`SupportChatView`).
+   - Suppression de `hx-trigger="every 5s"` / `every 15s` dans [`support_chat_messages.html`](./src/templates/partials/clients/support_chat_messages.html) et [`assistant_support_conversations.html`](./src/templates/partials/admins/assistant_support_conversations.html), ajout de `data-message-id` / `data-conversation-id` et intégration des badges de statut temps réel dans [`support_chat.html`](./src/templates/clients_templates/support_chat.html) et [`assistant_support_inbox.html`](./src/templates/admins_templates/assistant_support_inbox.html).
+   - Création de [`src/static/js/support-chat.js`](./src/static/js/support-chat.js) : rendu DOM sécurisé (`textContent`), déduplication HTMX + WebSocket, tri en direct de l'inbox, reconnexion exponentielle (2 s $\rightarrow$ 30 s) et repli HTMX activé uniquement lors des coupures.
+
+4. **Documentation & Validation Automatisée** :
+   - Création de [`src/features/refacto_messagerie_systeme.md`](./src/features/refacto_messagerie_systeme.md) et mise à jour de [`messageri_assistan_et_client.md`](./src/features/messageri_assistan_et_client.md) et [`parcour.md`](./parcour.md).
+   - Ajout de `SupportWebSocketRealtimeTests` dans [`src/clients_app/tests.py`](./src/clients_app/tests.py) (9 tests).
+   - Exécution après dernière édition : `git diff --check`, `node --check src/static/js/support-chat.js`, `manage.py check`, `makemigrations --check --dry-run --noinput`, et **36 tests ciblés** (`ClientBlocDetailAndSupportChatTests`, `SupportWebSocketRealtimeTests`, `AssistantOperationnelDashboardTests`, `HomeBlockLinksTests`, `bakam_zone.tests`) : **36/36 réussis — OK (100 %)** (avec `InMemoryChannelLayer` et push Celery mocké).

@@ -230,5 +230,142 @@ Commandes de vérification utilisées :
 .\bakam_env\Scripts\python.exe src\manage.py check
 ```
 
-La messagerie utilise des requêtes HTTP périodiques HTMX. Elle ne nécessite pas
-de WebSocket, mais le navigateur demande régulièrement les nouveaux messages.
+La messagerie utilise actuellement des requêtes HTTP périodiques HTMX : le fil
+est rafraîchi toutes les 5 secondes et la boîte de réception toutes les
+15 secondes. Le projet dispose déjà de Django Channels, de Redis et d'un routage
+WebSocket pour le suivi des livraisons, mais la messagerie de support ne les
+utilise pas encore.
+
+## 8. Recommandations pour le passage du polling aux WebSockets
+
+### Objectif et périmètre
+
+Remplacer les rafraîchissements périodiques par une réception temps réel des
+nouveaux messages et des changements de la boîte de réception. Cette évolution
+ne nécessite pas de remplacer les modèles, les permissions HTTP ni le stockage
+persistant des messages.
+
+### Architecture recommandée
+
+1. Réutiliser l'infrastructure Channels déjà configurée dans
+   `bakam_zone/asgi.py` et `bakam_zone/routing.py`. Ajouter une route dédiée au
+   support sans modifier le routage WebSocket du suivi des livraisons.
+2. Créer un groupe WebSocket par conversation pour diffuser ses nouveaux
+   messages uniquement aux participants autorisés.
+3. Créer, si l'interface l'exige, un groupe séparé pour la boîte de réception
+   d'un bloc. N'y diffuser que les données minimales nécessaires à l'aperçu et
+   au tri des conversations.
+4. Conserver les vues HTTP existantes pour charger l'historique et, de
+   préférence, soumettre les messages. Après l'enregistrement réussi en base,
+   diffuser le nouvel élément aux sockets connectés. Cela garde la validation
+   Django et la protection CSRF du formulaire, et évite de dupliquer la logique
+   métier dans le consumer.
+5. Si un message est diffusé depuis une transaction Django, déclencher la
+   diffusion après la validation de la transaction (`transaction.on_commit`)
+   afin de ne pas notifier un message qui serait ensuite annulé.
+6. Dans le navigateur, ajouter le nouveau message sans recharger tout le fil.
+   Utiliser l'identifiant du message pour éviter de l'afficher deux fois
+   lorsqu'un envoi HTTP et un événement WebSocket se chevauchent.
+7. Pendant le déploiement, prévoir une reconnexion avec délai progressif et un
+   état visible en cas de perte du WebSocket. Un repli HTTP temporaire peut
+   servir à préserver le chat si Redis ou la connexion temps réel est
+   indisponible ; retirer le polling seulement après validation du nouveau flux.
+
+### Sécurité et limites d'accès
+
+- Authentifier la connexion avec la session Django et conserver la validation
+  d'origine WebSocket déjà appliquée par le projet.
+- À l'ouverture du socket, vérifier côté serveur que le client est propriétaire
+  de la conversation, ou que l'assistant a un profil actif avec le poste
+  `assistant` dans le bloc de cette conversation. Ne jamais se fier à un
+  identifiant de rôle, client ou bloc fourni par le navigateur.
+- N'ajouter le socket au groupe qu'après cette autorisation. Un utilisateur ne
+  doit pas pouvoir s'abonner au groupe d'une autre conversation en changeant
+  son identifiant dans l'URL.
+- Valider le contenu et la longueur des messages côté serveur, même si
+  l'interface les vérifie aussi. Ne diffuser que les champs nécessaires et
+  échapper le contenu lors de son affichage.
+- Fermer ou révoquer l'accès lorsque le compte assistant devient inactif ou
+  n'est plus rattaché au bloc autorisé ; ne pas garder une autorisation basée
+  uniquement sur l'état au moment de la connexion.
+- Pour les accès ORM depuis un consumer asynchrone, utiliser les mécanismes
+  compatibles avec Channels, par exemple `database_sync_to_async`, ou garder
+  les opérations ORM dans une vue HTTP synchrone.
+
+### Tests à ajouter avant de retirer le polling
+
+- Client propriétaire et assistant actif du bon bloc peuvent se connecter et
+  recevoir un nouveau message.
+- Un autre client, un assistant d'un autre bloc, un assistant inactif ou un
+  utilisateur non autorisé ne peut ni rejoindre le groupe ni recevoir son
+  contenu.
+- Un message invalide ou trop long n'est ni enregistré ni diffusé.
+- La diffusion n'a lieu qu'après validation de la transaction et les
+  destinataires ne voient pas un message en double.
+- La liste de l'assistant se met à jour pour le bon bloc, sans révéler les
+  conversations d'autres blocs.
+- Vérifier les reconnexions, la fermeture des sockets et le comportement de
+  repli lorsque Redis/WebSocket est indisponible.
+
+### Passation du travail
+
+Pour permettre la reprise du chantier, consigner dans un compte rendu horodaté :
+
+- les fichiers créés et modifiés ;
+- les routes, groupes et événements WebSocket ajoutés, avec leur format ;
+- les règles d'autorisation effectivement appliquées et les décisions encore
+  ouvertes ;
+- les commandes de test exécutées, leurs résultats et les cas non testés ;
+- les migrations ou changements de configuration nécessaires ;
+- les difficultés rencontrées et la prochaine action concrète.
+
+## 9. Compte rendu d’implémentation WebSocket — 3 décembre 2026 (14:53 UTC)
+
+### Fichiers créés et modifiés
+
+- Créés : `src/clients_app/support_realtime.py`, `src/clients_app/consumers.py`, `src/static/js/support-chat.js`.
+- Modifiés : `src/bakam_zone/routing.py`, `src/clients_app/views.py`, `src/admins_app/views.py`, `src/templates/clients_templates/support_chat.html`, `src/templates/partials/clients/support_chat_messages.html`, `src/templates/admins_templates/assistant_support_inbox.html`, `src/templates/partials/admins/assistant_support_conversations.html`, `src/clients_app/tests.py`, `parcour.md`.
+
+### Routes, groupes et événements WebSocket
+
+- Route conversation : `/ws/support/conversations/<int:conversation_id>/` (`name="support_conversation"`, consumer `SupportConversationConsumer`), groupe `support_conversation_<conversation_id>`.
+- Événement émis vers la conversation :
+  ```json
+  {
+    "type": "support_message",
+    "id": 42,
+    "conversation_id": 7,
+    "sender_id": 12,
+    "sender_name": "Awa Client",
+    "content": "Texte du message",
+    "created_at": "2026-12-03T14:50:00+00:00",
+    "created_at_display": "03/12/2026 14:50"
+  }
+  ```
+- Route boîte de réception assistant : `/ws/support/blocs/<int:bloc_id>/inbox/` (`name="support_assistant_inbox"`, consumer `AssistantSupportInboxConsumer`), groupe `support_inbox_bloc_<bloc_id>`.
+- Événement émis vers l’inbox :
+  ```json
+  {
+    "type": "inbox_update",
+    "conversation_id": 7,
+    "client_name": "Awa Client",
+    "updated_at": "2026-12-03T14:50:00+00:00",
+    "updated_at_display": "03/12/2026 14:50",
+    "last_message_id": 42,
+    "last_message_preview": "Texte du message",
+    "chat_url": "/clients/support/conversations/7/"
+  }
+  ```
+- Les envois de messages continuent de passer par `POST` HTTP/HTMX (`SupportChatView`) avec CSRF et `SupportMessageForm`, puis diffusent via `transaction.on_commit()`. Le socket n’accepte que `{"type": "ping"}` (`{"type": "pong"}`) et ferme sur toute tentative de mutation (`4403`).
+
+### Autorisations appliquées & résilience
+
+- `SupportConversationConsumer` : refuse `4401` si non authentifié ou inactif ; refuse `4403` sauf si `bloc__actif=True` et l’utilisateur est soit le `client` propriétaire (`role="client"`), soit un `AdminBloc` actif (`role="bloc_admin"`, `poste="assistant"`, `actif=True`) du bloc de la conversation. Droits revérifiés à chaque livraison d’événement.
+- `AssistantSupportInboxConsumer` : refuse `4401` si non authentifié ou inactif ; refuse `4403` sauf `AdminBloc` actif (`role="bloc_admin"`, `poste="assistant"`, `actif=True`, `bloc__actif=True`) pour ce `bloc_id`, revérifié à chaque diffusion.
+- Le polling HTMX périodique (`every 5s` / `every 15s`) est retiré des templates. `support-chat.js` maintient un repli HTMX uniquement lorsque le WebSocket est interrompu, avec reconnexion exponentielle (2 s à 30 s) et resynchronisation à la reconnexion.
+
+### Migrations, configuration et prochaines actions
+
+- Aucune migration Django requise (`makemigrations --check --dry-run --noinput` sans changement).
+- Utilise le channel layer Redis `/2` déjà configuré dans `src/bakam_zone/settings.py` et `OriginValidator(AuthMiddlewareStack(...))` dans `src/bakam_zone/asgi.py`.
+- Cas restant à valider en environnement d’exécution réel : échange bout-en-bout navigateur sous Daphne + Redis/Memurai réel et proxy HTTPS/WSS.
